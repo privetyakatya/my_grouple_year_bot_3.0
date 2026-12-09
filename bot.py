@@ -7,8 +7,13 @@ bot.py — Telegram bot "Manga Year-in-Review".
   Шаг 1. Пользователь присылает bookmarks_ALL.json → бот проверяет,
           подтверждает, просит второй файл.
   Шаг 2. Пользователь присылает tweets_ALL.json → бот просит третий.
-  Шаг 3. Пользователь присылает profile_data.json → бот строит 7
-          карточек и отправляет (каждую со своим пояснением).
+  Шаг 3. Пользователь присылает profile_data.json (с профилем, медалями
+          и user_id) → бот строит 7 карточек и отправляет (каждую со
+          своим пояснением).
+
+Места в топе комментаторов месяца больше не нужно собирать вручную:
+compute_stats берёт зашитый tops_data.json и находит пользователя по
+user_id / username из profile_data.
 
 Состояние хранится в памяти (FSM). /start и /cancel сбрасывают его.
 
@@ -200,7 +205,7 @@ def looks_like_profile(filename: str) -> bool:
 # ============================================================
 # CARD PIPELINE
 # ============================================================
-async def run_pipeline(bookmarks_obj, tweets_list, profile_obj):
+async def run_pipeline(bookmarks_obj, tweets_list, profile_obj, top_obj=None):
     """Run compute_stats + generate_cards in a worker thread."""
     loop = asyncio.get_running_loop()
 
@@ -208,7 +213,7 @@ async def run_pipeline(bookmarks_obj, tweets_list, profile_obj):
         tmpdir = tempfile.mkdtemp(prefix='yearbot_')
         stats = compute_stats.compute_stats(
             bookmarks_obj, tweets_list, profile_data=profile_obj,
-            avatar_dir=tmpdir)
+            top_data=top_obj, avatar_dir=tmpdir)
         cards_dir = os.path.join(tmpdir, 'cards')
         paths = make_cards.generate_cards(stats, cards_dir)
         return stats, paths, tmpdir
@@ -409,25 +414,29 @@ async def step3_profile(message: Message, state: FSMContext):
     await message.answer(
         texts.PROFILE_RECEIVED.format(medals=medals, rank=rank))
 
+    # Профиль получен — это последний шаг. Достаём закладки и твиты из
+    # состояния и сразу строим карточки. Места в топе месяца compute_stats
+    # найдёт сам по user_id из профиля (зашитый tops_data.json).
+    await state.update_data(profile_obj=profile_obj, profile_name=fname)
     data = await state.get_data()
+    await state.clear()
     await _build_and_send(
         message,
         data.get('bookmarks_obj'),
         data.get('tweets_list'),
         profile_obj)
-    await state.clear()
 
 
 # ============================================================
 # Build & send the cards
 # ============================================================
 async def _build_and_send(message: Message, bookmarks_obj, tweets_list,
-                          profile_obj):
+                          profile_obj, top_obj=None):
     """Run the pipeline and reply with cards (or an error)."""
     progress = await message.answer(texts.PROGRESS)
     try:
         stats, paths, tmpdir = await run_pipeline(
-            bookmarks_obj, tweets_list, profile_obj)
+            bookmarks_obj, tweets_list, profile_obj, top_obj=top_obj)
     except ValidationError as e:
         await progress.edit_text(f'❌ {e}')
         return
@@ -440,13 +449,15 @@ async def _build_and_send(message: Message, bookmarks_obj, tweets_list,
     meta = stats.get('meta', {})
     c1 = stats.get('card1_cover', {})
     medals_count = c1.get('metrics', {}).get('medals', 0)
+    votes_count = c1.get('metrics', {}).get('votes', 0) or 0
     tw_in_period = meta.get('tweets_in_period', 0)
     summary = texts.DONE.format(
         bm=meta.get('bookmarks_total', 0),
         tw=tw_in_period,
         medals=medals_count,
         label=period.get('label', 'Итоги года'),
-        range=period.get('range', ''))
+        range=period.get('range', ''),
+        votes=votes_count)
     try:
         await progress.edit_text(summary)
     except Exception:
