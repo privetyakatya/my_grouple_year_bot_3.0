@@ -538,7 +538,7 @@ def compute_stats(bookmarks_data, tweets_data=None, profile_data=None,
 
 
 # ============================================================
-# CLI — produce stats.json from upload files (mirrors original script)
+# CLI — produce stats.json  from upload files (mirrors original script)
 # ============================================================
 if __name__ == '__main__':
     import json
