@@ -40,6 +40,7 @@ The site has no gender field, so all persona text is gender-neutral.
 """
 
 import base64
+import json
 import os
 import re
 import tempfile
@@ -174,8 +175,68 @@ def resolve_avatar(avatar_value, tmpdir):
 # ============================================================
 # MAIN
 # ============================================================
+def _resolve_top_for_user(tops_data, profile_data):
+    """Найти место пользователя в общих топах комментаторов месяца.
+
+    tops_data — зашитый общий файл tops_data.json без привязки к пользователю:
+        {periods: [{month, month_title, top_size,
+                    top_list: [{rank, name, uid, comments}]}]}
+    profile_data — {user_id, username, ...} из collect_profile.js.
+
+    Возвращает структуру в прежнем формате, который ждёт блок card7:
+        {username, user_id, periods: [{month, month_title, top_size,
+            rank, comments, in_top}], summary: {...}}.
+    Совпадение ищем сначала по user_id (точнее), затем по username.
+    """
+    periods_out = []
+    uid = str((profile_data or {}).get('user_id') or '').strip()
+    uname = str((profile_data or {}).get('username') or '').strip().lower()
+
+    def match(entry):
+        if uid and str(entry.get('uid') or '').strip() == uid:
+            return True
+        if uname and str(entry.get('name') or '').strip().lower() == uname:
+            return True
+        return False
+
+    months_with_rank = []
+    for p in (tops_data or {}).get('periods', []):
+        top_list = p.get('top_list') or []
+        found = next((e for e in top_list if match(e)), None)
+        rank = found['rank'] if found else None
+        comments = found['comments'] if found else 0
+        in_top = rank is not None
+        periods_out.append({
+            'month': p.get('month'),
+            'month_title': p.get('month_title', ''),
+            'top_size': p.get('top_size') or len(top_list),
+            'rank': rank,
+            'comments': comments,
+            'in_top': in_top,
+        })
+        if in_top:
+            months_with_rank.append({'month': p.get('month'),
+                                     'rank': rank, 'comments': comments})
+
+    ranks = [m['rank'] for m in months_with_rank]
+    return {
+        'username': (profile_data or {}).get('username', ''),
+        'user_id': uid,
+        'periods': periods_out,
+        'summary': {
+            'username': (profile_data or {}).get('username', ''),
+            'user_id': uid,
+            'months_in_top': len(months_with_rank),
+            'total_months': len(periods_out),
+            'best_rank': min(ranks) if ranks else None,
+            'worst_rank': max(ranks) if ranks else None,
+            'months_with_rank': months_with_rank,
+        },
+    }
+
+
 def compute_stats(bookmarks_data, tweets_data=None, profile_data=None,
-                  period=None, avatar_dir=None):
+                  top_data=None, period=None, avatar_dir=None):
     """Compute the full 7-card stats dict.
 
     Parameters
@@ -183,13 +244,18 @@ def compute_stats(bookmarks_data, tweets_data=None, profile_data=None,
     bookmarks_data : dict
         Parsed contents of bookmarks_ALL.json:
         {username, avatar, total, items: [...], tags?: {...}}
-    tweets_data : list[dict] | None
+    tweets_data : list[dict] | dict | None
         Either the list of tweets (tweets_ALL.json['tweets']) or the whole
-        tweets file dict. None => no communication cards (zeros).
+        tweets file dict (with 'votes_stats'). None => no communication cards.
     profile_data : dict | None
         Parsed contents of profile_data.json (medals, registered, rank, bio,
         reviews_count, messages_count). None => profile fields empty, but
         cards still render (medals=0 etc.).
+    top_data : dict | None
+        Parsed contents of top_data.json — monthly commentator-top results.
+        {username, periods: [{month, rank, in_top, top_size, ...}],
+         summary: {months_in_top, best_rank, worst_rank, ...}}.
+        None => «топ месяца» не показывается.
     period : (start_dt, end_dt, label, range_str) | None
         Custom period. If None, uses default_period().
     avatar_dir : str | None
@@ -210,25 +276,68 @@ def compute_stats(bookmarks_data, tweets_data=None, profile_data=None,
     os.makedirs(avatar_dir, exist_ok=True)
 
     profile_data = profile_data or {}
+    top_data = top_data or {}
+
+    # Если внешний top_data не передан (3-шаговый сбор), пытаемся найти
+    # место пользователя в зашитом общем файле tops_data.json по user_id /
+    # username из профиля. Файл лежит рядом с этим модулем.
+    if not top_data:
+        _tops_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                  'tops_data.json')
+        if os.path.exists(_tops_path):
+            try:
+                with open(_tops_path, encoding='utf-8') as _tf:
+                    _tops_baked = json.load(_tf)
+                if _tops_baked.get('periods'):
+                    top_data = _resolve_top_for_user(_tops_baked, profile_data)
+            except (json.JSONDecodeError, OSError):
+                pass
     # Accept either the tweets list or the whole {"tweets":[...]} dict
     if tweets_data is None:
         tweets = []
+        votes_stats_raw = {}
     elif isinstance(tweets_data, dict):
         tweets = tweets_data.get('tweets', [])
+        votes_stats_raw = tweets_data.get('votes_stats', {}) or {}
     else:
         tweets = tweets_data
+        votes_stats_raw = {}
 
     # ---- bookmarks ----
     bm_raw = bookmarks_data or {}
     bookmarks = list(bm_raw.get('items', []))
 
     # ---- tweets in period ----
+    # Подстраховка: если в твите нет поля votes (старый collect_tweets.js),
+    # голоса могли остаться в конце текста комментария как «+N».
+    # Извлекаем их и очищаем текст, чтобы «+86» не портил самый длинный
+    # комментарий и подсчёт благодарностей.
+    _votes_tail_re = re.compile(r'\+(\d+)\s*$')
     tweets_in_period = []
     for t in tweets:
         d = parse_tweet_date(t.get('date'))
         if d and start <= d < end:
             t = dict(t)
             t['_date'] = d
+            # нормализуем votes и текст комментария
+            comment = t.get('comment') or ''
+            if 'votes' not in t or t.get('votes') is None:
+                m = _votes_tail_re.search(comment.strip())
+                if m:
+                    v = int(m.group(1))
+                    t['votes'] = v if v > 0 else 0
+                    t['comment'] = comment[:m.start()].rstrip()
+                else:
+                    t['votes'] = 0
+            else:
+                # votes есть (новый collect_tweets.js) — но текст мог прийти
+                # неочищенным из старого файла; приведём к числу.
+                try:
+                    t['votes'] = int(t.get('votes') or 0)
+                except (TypeError, ValueError):
+                    t['votes'] = 0
+                if t['votes'] < 0:
+                    t['votes'] = 0
             tweets_in_period.append(t)
 
     # ---- avatar ----
@@ -252,6 +361,7 @@ def compute_stats(bookmarks_data, tweets_data=None, profile_data=None,
             'bookmarks': len(bookmarks),
             'comments': len(tweets_in_period),
             'thanks': 0,           # filled in card 6 section
+            'votes': None,         # filled in card 6 section
             'medals': sum(
                 1 for m in profile_data.get('medals', [])
                 if parse_medal_date(m.get('date'))
@@ -408,6 +518,32 @@ def compute_stats(bookmarks_data, tweets_data=None, profile_data=None,
                      if thanks_re.search(t['comment'] or '')]
     card1['metrics']['thanks'] = len(thanks_tweets)
 
+    # ---- votes (likes) on comments ----
+    # Каждый твит может иметь поле votes (число положительных голосов).
+    # Отрицательные уже отброшены при сборе (→0). Считаем:
+    #   sum_votes      — сумма всех положительных голосов за период
+    #   voted_tweets   — сколько твитов получили хоть один голос
+    #   max_votes      — максимум голосов у одного твита
+    #   most_popular   — самый залайканный твит (work, comment, votes, date)
+    voted_tweets = [t for t in tweets_in_period
+                    if (t.get('votes') or 0) > 0]
+    sum_votes = sum((t.get('votes') or 0) for t in voted_tweets)
+    max_votes = max((t.get('votes') or 0) for t in tweets_in_period) \
+        if tweets_in_period else 0
+    most_popular = None
+    if voted_tweets:
+        top_voted = max(voted_tweets, key=lambda t: t.get('votes') or 0)
+        most_popular = {
+            'work': top_voted.get('work') or '',
+            'comment': (top_voted.get('comment') or '')[:200],
+            'votes': top_voted.get('votes') or 0,
+            'date': top_voted.get('date') or '',
+            'vol': str(top_voted.get('vol') or ''),
+            'chap': str(top_voted.get('chap') or ''),
+            'comment_id': top_voted.get('comment_id'),
+        }
+    card1['metrics']['votes'] = sum_votes
+
     # Longest comment by character count
     longest_comment = None
     for t in tweets_in_period:
@@ -445,6 +581,12 @@ def compute_stats(bookmarks_data, tweets_data=None, profile_data=None,
         'top5_works_thanks': [{'title': t, 'count': c}
                               for t, c in top_works_thanks],
         'longest_comment': longest_comment,
+        'votes': {
+            'sum': sum_votes,
+            'voted_tweets': len(voted_tweets),
+            'max_votes': max_votes,
+            'most_popular': most_popular,
+        },
     }
 
     # ============================================================
@@ -464,11 +606,42 @@ def compute_stats(bookmarks_data, tweets_data=None, profile_data=None,
                         and start <= parse_medal_date(m.get('date')) < end]
     medals_by_year = Counter(m.get('date', '.')[-2:] for m in medals_in_period)
 
+    # ---- monthly commentator top (from top_data.json) ----
+    # Фильтруем периоды под выбранный диапазон и готовим сводку.
+    top_periods_raw = top_data.get('periods', []) if top_data else []
+    top_in_range = []
+    for p in top_periods_raw:
+        # месяц приходит как «MM-YYYY»
+        m = p.get('month', '')
+        try:
+            pm, py = m.split('-')
+            pdate = datetime(int(py), int(pm), 1)
+        except (ValueError, AttributeError):
+            continue
+        # месяц попадает в период, если он между start и end (по первому числу)
+        if start.replace(day=1) <= pdate <= end:
+            top_in_range.append(p)
+    months_in_top = [p for p in top_in_range if p.get('in_top')]
+    top_ranks = [p.get('rank') for p in months_in_top
+                 if p.get('rank') is not None]
+    top_summary = {
+        'has_data': bool(top_periods_raw),
+        'months_in_top': len(months_in_top),
+        'total_months_checked': len(top_in_range),
+        'best_rank': min(top_ranks) if top_ranks else None,
+        'worst_rank': max(top_ranks) if top_ranks else None,
+        'months_with_rank': [
+            {'month': p.get('month'), 'rank': p.get('rank')}
+            for p in months_in_top if p.get('rank') is not None
+        ],
+    }
+
     def build_persona():
         n_bm = len(bookmarks)
         n_comm = len(tweets_in_period)
         n_thx = len(thanks_tweets)
         n_fav = len(favorites)
+        n_votes = sum_votes
         top_genre = genre_counter.most_common(1)[0][0] if genre_counter else 'разное'
         months_active = len(by_month)
         parts = []
@@ -477,10 +650,10 @@ def compute_stats(bookmarks_data, tweets_data=None, profile_data=None,
         parts.append(f"Любимый жанр — {top_genre}.")
         if n_fav > 0:
             parts.append(f"{n_fav} работ получили высшую оценку.")
-        if mentions:
-            top_friend = mentions.most_common(1)[0]
-            parts.append(f"Больше всего упоминаний у @{top_friend[0]} — "
-                         f"{top_friend[1]} раз.")
+        if n_votes > 0:
+            parts.append(f"Комментарии собрали {n_votes} лайков.")
+        # блок топа и упоминания убраны из persona — они есть ниже отдельными
+        # секциями на карточке 7.
         return ' '.join(parts)
 
     # normalise messages_count (site returns "1." sometimes)
@@ -510,6 +683,13 @@ def compute_stats(bookmarks_data, tweets_data=None, profile_data=None,
         'messages_count': messages_count,
         'friends': [{'nick': n, 'count': c}
                     for n, c in mentions.most_common(5)],
+        'monthly_top': top_summary,
+        'votes': {
+            'sum': sum_votes,
+            'voted_tweets': len(voted_tweets),
+            'max_votes': max_votes,
+            'most_popular': most_popular,
+        },
         'persona': build_persona(),
     }
 
@@ -538,19 +718,24 @@ def compute_stats(bookmarks_data, tweets_data=None, profile_data=None,
 
 
 # ============================================================
-# CLI — produce stats.json  from upload files (mirrors original script)
+# CLI — produce stats.json from upload files (mirrors original script)
 # ============================================================
 if __name__ == '__main__':
     import json
     UPLOAD = '/home/z/my-project/upload'
     DOWNLOAD = '/home/z/my-project/download'
     bm = json.load(open(f'{UPLOAD}/bookmarks_ALL.json', encoding='utf-8'))
-    tw = json.load(open(f'{UPLOAD}/tweets_ALL.json', encoding='utf-8'))['tweets']
+    tw_file = json.load(open(f'{UPLOAD}/tweets_ALL.json', encoding='utf-8'))
+    tw = tw_file.get('tweets', tw_file)  # передаём список твитов
     try:
         prof = json.load(open(f'{DOWNLOAD}/profile_data.json', encoding='utf-8'))
     except FileNotFoundError:
         prof = None
-    stats = compute_stats(bm, tw, prof, avatar_dir=DOWNLOAD)
+    try:
+        topd = json.load(open(f'{DOWNLOAD}/top_data.json', encoding='utf-8'))
+    except FileNotFoundError:
+        topd = None
+    stats = compute_stats(bm, tw, prof, top_data=topd, avatar_dir=DOWNLOAD)
     out = f'{DOWNLOAD}/stats.json'
     with open(out, 'w', encoding='utf-8') as f:
         json.dump(stats, f, ensure_ascii=False, indent=2)
@@ -558,3 +743,10 @@ if __name__ == '__main__':
     print(f"  period: {stats['period']['label']} ({stats['period']['range']})")
     print(f"  bookmarks={stats['meta']['bookmarks_total']} "
           f"tweets_in_period={stats['meta']['tweets_in_period']}")
+    v = stats['card6_communication']['votes']
+    print(f"  votes: sum={v['sum']}, voted={v['voted_tweets']}, "
+          f"max={v['max_votes']}")
+    mt = stats['card7_profile']['monthly_top']
+    print(f"  monthly_top: has_data={mt['has_data']}, "
+          f"months_in_top={mt['months_in_top']}/{mt['total_months_checked']}, "
+          f"best={mt['best_rank']}")
