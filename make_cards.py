@@ -477,13 +477,26 @@ def card6(out_dir):
     txt(ax, 80, H - 170, "Комментарии и благодарности", size=42,
         color=TEXT, weight='bold')
 
-    txt(ax, W / 2, H - 290, fmt(c6['total_comments']), size=72, color=LINK,
+    # ---- two big metrics side by side: comments (left) | thanks (right) ----
+    mid = W / 2
+    # LEFT: total comments
+    txt(ax, mid / 2, H - 300, fmt(c6['total_comments']), size=64, color=LINK,
         weight='bold', ha='center', family='Liberation Mono')
-    txt(ax, W / 2, H - 380,
+    txt(ax, mid / 2, H - 380,
         f"комментариев под {c6['unique_works_commented']} работами",
-        size=24, color=MUTED, ha='center')
+        size=18, color=MUTED, ha='center')
+    # RIGHT: thanks
+    txt(ax, mid + mid / 2, H - 300, fmt(c6['total_thanks']), size=64,
+        color=C_DONE, weight='bold', ha='center', family='Liberation Mono')
+    txt(ax, mid + mid / 2, H - 380,
+        f"благодарностей · {c6['thanks_percent']}%",
+        size=18, color=MUTED, ha='center')
+    # тонкая разделительная линия между метриками
+    ax.plot([mid, mid], [H - 330, H - 250], color=MUTED, alpha=0.25,
+            linewidth=1, zorder=2)
 
-    txt(ax, 80, H - 470, "По месяцам", size=26, color=LINK, weight='bold')
+    # ---- "По месяцам" (поднят выше) ----
+    txt(ax, 80, H - 450, "По месяцам", size=26, color=LINK, weight='bold')
     months = c6['by_month']
     month_names = {'01': 'янв', '02': 'фев', '03': 'мар', '04': 'апр',
                    '05': 'май', '06': 'июн', '07': 'июл', '08': 'авг',
@@ -493,8 +506,8 @@ def card6(out_dir):
     maxv = max(vals) if vals else 1
     bar_w = 70
     gap = 22
-    chart_h = 200
-    chart_y = H - 870
+    chart_h = 170
+    chart_y = H - 820          # поднят выше (было H-850)
     total_w = len(ms) * bar_w + (len(ms) - 1) * gap if ms else 0
     start_x = (W - total_w) / 2
     for i, (m, v) in enumerate(zip(ms, vals)):
@@ -518,9 +531,10 @@ def card6(out_dir):
     txt(ax, W / 2, chart_y - 50, f"пик — {peak['label']} ({fmt(peak['count'])})",
         size=18, color=MUTED, ha='center', style='italic')
 
-    txt(ax, 80, H - 970, "Где активнее всего", size=26, color=LINK,
+    # ---- "Где активнее всего" (поднят выше, отступ до нижнего блока) ----
+    txt(ax, 80, H - 920, "Где активнее всего", size=26, color=LINK,
         weight='bold')
-    y = H - 1040
+    y = H - 990
     for i, w in enumerate(c6['top5_works_comments']):
         txt(ax, 80, y, f"{i + 1}.", size=20, color=MUTED, weight='bold',
             va='center', family='Liberation Mono')
@@ -528,54 +542,94 @@ def card6(out_dir):
         txt(ax, 130, y, title, size=20, color=TEXT, va='center')
         txt(ax, W - 80, y, fmt(w['count']), size=20, color=LINK,
             weight='bold', ha='right', va='center', family='Liberation Mono')
-        y -= 42
+        y -= 40
 
-    # ---- two boxes at the bottom: thanks (left) + longest comment (right) ----
-    box_w = 480
-    box_h = 170          # увеличили, чтобы работа+глава поместились отдельной строкой
-    box_y = 70
-    box_gap = 40
-    left_x = (W - (2 * box_w + box_gap)) / 2      # thanks box
-    right_x = left_x + box_w + box_gap            # longest-comment box
-
-    # LEFT: thanks to translators
-    ax.add_patch(FancyBboxPatch((left_x, box_y), box_w, box_h,
+    # ---- нижний блок: 2 колонки × 3 строки + общий итог лайков снизу ----
+    #   колонка 1 — самый длинный комментарий:  цифра / «символов в одном
+    #                                              комментарии» / работа·глава
+    #   колонка 2 — самый залайканный:           цифра / «лайков на одном
+    #                                              комментарии» / работа·глава
+    #   снизу во всю ширину:                     «N лайков» (общая сумма)
+    v = c6.get('votes') or {}
+    lc = c6.get('longest_comment')
+    box_x = 80
+    box_w = W - 160
+    box_h = 280
+    box_y = 55
+    ax.add_patch(FancyBboxPatch((box_x, box_y), box_w, box_h,
                  boxstyle="round,pad=0.02", linewidth=0,
                  facecolor=CARD2, zorder=2))
-    txt(ax, left_x + box_w / 2, box_y + 105,
-        f"{c6['total_thanks']}", size=44, color=C_DONE,
-        weight='bold', ha='center', family='Liberation Mono')
-    txt(ax, left_x + box_w / 2, box_y + 50,
-        f"благодарностей · {c6['thanks_percent']}%",
-        size=16, color=MUTED, ha='center')
 
-    # RIGHT: longest comment (char count + work/chap)
-    lc = c6.get('longest_comment')
-    ax.add_patch(FancyBboxPatch((right_x, box_y), box_w, box_h,
-                 boxstyle="round,pad=0.02", linewidth=0,
-                 facecolor=CARD, zorder=2))
+    # вертикальный разделитель между двумя колонками (верхняя часть блока)
+    col_mid = box_x + box_w / 2
+    sep_top = box_y + box_h - 20
+    # горизонтальный разделитель над зоной общего итога лайков (поднят выше,
+    # чтобы не пересекать крупную цифру итога)
+    sum_y = box_y + 115
+    sep_bot = sum_y
+    ax.plot([col_mid, col_mid], [sep_bot, sep_top],
+            color=MUTED, alpha=0.25, linewidth=1, zorder=3)
+    ax.plot([box_x + 30, box_x + box_w - 30], [sum_y, sum_y],
+            color=MUTED, alpha=0.25, linewidth=1, zorder=3)
+
+    # ---- колонка 1: самый длинный комментарий (3 строки) ----
+    lc_x = box_x + box_w / 4
     if lc:
-        # верхняя строка — число символов
-        txt(ax, right_x + box_w / 2, box_y + 115,
-            fmt(lc['chars']), size=40, color=C_FAV,
-            weight='bold', ha='center', family='Liberation Mono')
-        txt(ax, right_x + box_w / 2, box_y + 72,
-            "символов", size=15, color=MUTED, ha='center')
-        # нижняя строка — работа и глава (полностью, переносится если длинное)
+        # строка 1: цифра
+        txt(ax, lc_x, box_y + box_h - 50, fmt(lc['chars']), size=38,
+            color=C_FAV, weight='bold', ha='center', family='Liberation Mono')
+        # строка 2: подпись
+        txt(ax, lc_x, box_y + box_h - 90, "символов в одном комментарии",
+            size=13, color=MUTED, ha='center')
+        # строка 3: работа · глава
         work = lc['work'] or '—'
         chap = lc.get('chap')
         if chap and str(chap) != '0':
             sub = f"{work} · гл. {chap}"
         else:
             sub = work
-        # если слишком длинно — обрезаем
-        if len(sub) > 38:
-            sub = sub[:36] + '…'
-        txt(ax, right_x + box_w / 2, box_y + 28, sub,
-            size=15, color=TEXT, ha='center')
+        if len(sub) > 40:
+            sub = sub[:38] + '…'
+        txt(ax, lc_x, box_y + box_h - 118, sub,
+            size=14, color=TEXT, ha='center')
     else:
-        txt(ax, right_x + box_w / 2, box_y + box_h / 2,
-            "нет данных", size=18, color=MUTED, ha='center')
+        txt(ax, lc_x, box_y + box_h - 60, "нет данных",
+            size=16, color=MUTED, ha='center')
+
+    # ---- колонка 2: самый залайканный комментарий (3 строки) ----
+    lk_x = box_x + 3 * box_w / 4
+    if v.get('most_popular'):
+        mp = v['most_popular']
+        # строка 1: цифра (число лайков на этом комментарии)
+        txt(ax, lk_x, box_y + box_h - 50, fmt(mp['votes']), size=38,
+            color=LINK, weight='bold', ha='center', family='Liberation Mono')
+        # строка 2: подпись
+        txt(ax, lk_x, box_y + box_h - 90, "лайков на одном комментарии",
+            size=13, color=MUTED, ha='center')
+        # строка 3: работа · глава
+        work = mp.get('work') or '—'
+        chap = mp.get('chap')
+        if chap and str(chap) not in ('', '0', 'None'):
+            sub = f"{work} · гл. {chap}"
+        else:
+            sub = work
+        if len(sub) > 40:
+            sub = sub[:38] + '…'
+        txt(ax, lk_x, box_y + box_h - 118, sub,
+            size=14, color=TEXT, ha='center')
+    else:
+        txt(ax, lk_x, box_y + box_h - 60, "нет лайков",
+            size=16, color=MUTED, ha='center')
+
+    # ---- общий итог лайков (внизу блока, над разделителем) ----
+    if v.get('sum', 0) > 0:
+        txt(ax, col_mid, sum_y - 30, fmt(v['sum']), size=32,
+            color=LINK, weight='bold', ha='center', family='Liberation Mono')
+        txt(ax, col_mid, box_y + 18, "лайков за год",
+            size=14, color=MUTED, ha='center')
+    else:
+        txt(ax, col_mid, box_y + 45, "нет лайков",
+            size=16, color=MUTED, ha='center')
 
     card_badge(ax, 6)
     footer(ax)
@@ -602,45 +656,59 @@ def card7(out_dir):
     wrapped = textwrap.wrap(persona, width=60)
     y = H - 340
     for line in wrapped:
-        txt(ax, 80, y, line, size=23, color=TEXT)
-        y -= 36
+        txt(ax, 80, y, line, size=22, color=TEXT)
+        y -= 33
 
     p = c7['profile']
-    txt(ax, 80, y - 50, "Профиль", size=24, color=LINK, weight='bold')
-    y -= 100
+    txt(ax, 80, y - 80, "Профиль", size=24, color=LINK, weight='bold')
+    y -= 155
     facts = [
         f"Ранг: {p.get('rank') or '—'}",
         f"Регистрация: {p.get('registered') or '—'}",
-        f"Отзывов: {c7['reviews_count']}   ·   Сообщений на форуме: "
-        f"{c7['messages_count']}",
-        f"Медалей за год: {c7['medals_in_period']}",
+        f"Отзывов: {c7['reviews_count']}   ·   Сообщений: {c7['messages_count']}   ·   Медалей: {c7['medals_in_period']}",
     ]
     for f in facts:
-        txt(ax, 100, y, f, size=21, color=TEXT)
-        y -= 34
+        txt(ax, 100, y, f, size=20, color=TEXT)
+        y -= 46
 
-    txt(ax, 80, y - 40, "Больше всего упоминаний", size=26, color=LINK,
+    # ---- monthly commentator top (упрощённый блок) ----
+    mt = c7.get('monthly_top') or {}
+    if mt.get('has_data'):
+        txt(ax, 80, y - 75, "Топ комментаторов месяца", size=24, color=LINK,
+            weight='bold')
+        y -= 150
+        if mt.get('months_in_top', 0) > 0:
+            # одна сводная строка: «В топе N из M месяцев · лучшее X, худшее Y место»
+            line = (f"В топе {mt['months_in_top']} из "
+                    f"{mt.get('total_months_checked', 0)} месяцев · "
+                    f"лучшее — {mt['best_rank']} место")
+            if mt.get('worst_rank') is not None:
+                line += f", худшее — {mt['worst_rank']}"
+            txt(ax, 100, y, line, size=18, color=TEXT)
+            y -= 36
+        else:
+            txt(ax, 100, y,
+                f"Проверено {mt.get('total_months_checked', 0)} месяцев — "
+                f"в топ не попадали.",
+                size=18, color=MUTED, style='italic')
+            y -= 36
+
+    txt(ax, 80, y - 75, "Больше всего упоминаний", size=24, color=LINK,
         weight='bold')
-    y -= 90
-    txt(ax, 80, y, "с кем чаще всего общались в комментариях", size=17,
+    y -= 155
+    txt(ax, 80, y, "с кем чаще всего общались в комментариях", size=16,
         color=MUTED, style='italic')
-    y -= 50
+    y -= 58
     fcolors = [C_FAV, "#C0C0C0", "#CD7F32", MUTED, MUTED]
     for i, fr in enumerate(c7['friends']):
         col = fcolors[i] if i < len(fcolors) else MUTED
-        txt(ax, 100, y, f"{i + 1}.", size=22, color=MUTED, weight='bold',
+        txt(ax, 100, y, f"{i + 1}.", size=20, color=MUTED, weight='bold',
             va='center', family='Liberation Mono')
-        txt(ax, 150, y, f"@{fr['nick']}", size=24, color=col, weight='bold',
+        txt(ax, 150, y, f"@{fr['nick']}", size=22, color=col, weight='bold',
             va='center')
-        txt(ax, W - 80, y, fmt(fr['count']), size=22, color=MUTED,
+        txt(ax, W - 80, y, fmt(fr['count']), size=20, color=MUTED,
             weight='bold', ha='right', va='center', family='Liberation Mono')
-        y -= 46
-
-    ax.add_patch(FancyBboxPatch((80, 70), W - 160, 80,
-                 boxstyle="round,pad=0.02", linewidth=0,
-                 facecolor=CARD, zorder=2))
-    txt(ax, W / 2, 110, "Спасибо, что делаешь сообщество живым",
-        size=22, color=LINK, ha='center', weight='bold')
+        y -= 54
 
     card_badge(ax, 7)
     footer(ax)
